@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# OpenMinis 原生依赖构建（iOS）
-# 用法（在仓库根目录）:
-#   bash profiles/openminis/prebuild.sh
+# OpenMinis 构建前准备。
+# 若已通过 fetch-deps.sh 放好预编译产物，直接跳过编译。
 set -eux
 
-# 构建期定制项：不填也能编
+SKIP=1
+[ -d deps/frameworks ] || SKIP=0
+[ -d deps/libs ] || SKIP=0
+[ -f deps/resources/alpine-rootfs.zip ] || SKIP=0
+
+if [ "$SKIP" = "1" ]; then
+  echo "[openminis] 预编译依赖已就位，跳过原生编译"
+  du -sh deps/frameworks deps/libs deps/resources
+  exit 0
+fi
+
+echo "[openminis] 未发现预编译依赖，开始编译（约 30-50 分钟）"
 [ -f src/ios/Configs/ProviderCustomization.xcconfig ] || \
   cp src/ios/Configs/ProviderCustomization.xcconfig.example \
      src/ios/Configs/ProviderCustomization.xcconfig
-
-# 顺序不能乱：FFmpeg 链接 LAME
 ./deps/build_lame.sh
 ./deps/build_ffmpeg.sh
 ./deps/build_ish.sh
 ./deps/prepare_alpine_rootfs.sh
 ./deps/build_rclone_ios.sh
-
 echo "[openminis] native deps done"
-ls -lh deps/frameworks deps/libs 2>/dev/null | head -30
