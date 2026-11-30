@@ -41,6 +41,10 @@ on:
         description: '构建前要 brew 安装的包（空格分隔）'
         required: false
         default: ''
+      deps_release:
+        description: '预编译依赖快照（owner/repo@tag）。填了就自动拉取，跳过原生编译'
+        required: false
+        default: ''
       gotoolchain:
         description: 'Go 工具链版本（如 go1.25.5）。模块声明了更低版本时必须填，否则依赖编译失败'
         required: false
@@ -187,6 +191,26 @@ jobs:
           key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift', 'src/**/go.mod') }}
           restore-keys: |
             ${{ inputs.cache_key }}-
+
+      - name: Fetch prebuilt deps
+        if: inputs.deps_release != ''
+        working-directory: src
+        env:
+          DEPS_SPEC: ${{ inputs.deps_release }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eux
+          SPEC="$DEPS_SPEC"
+          REPO_PART="${SPEC%@*}"
+          TAG_PART="${SPEC#*@}"
+          if [ "$REPO_PART" = "$SPEC" ]; then
+            REPO_PART="766395564/ios-build-kit"
+            TAG_PART="$SPEC"
+          fi
+          echo "fetch deps: $REPO_PART @ $TAG_PART"
+          bash ../kit/scripts/fetch-deps.sh "$REPO_PART" "$TAG_PART" .
+          ls -d deps/* 2>/dev/null | head -10
+          du -sh deps 2>/dev/null || true
 
       - name: Prebuild
         if: inputs.prebuild != ''
