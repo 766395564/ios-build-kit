@@ -179,11 +179,12 @@ jobs:
           cat /tmp/detect.out
 
       - name: Restore cache
+        id: cache
         if: inputs.cache_key != ''
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ inputs.cache_paths }}
-          key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift') }}
+          key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift', 'src/**/go.mod') }}
           restore-keys: |
             ${{ inputs.cache_key }}-
 
@@ -219,6 +220,13 @@ jobs:
             EXTRACT_APP_INTENTS_METADATA=NO \
             APPINTENTS_METADATA_PROCESSING=NO \
             build 2>&1 | tee xcodebuild.log
+
+      - name: Save cache
+        if: always() && inputs.cache_key != '' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ inputs.cache_paths }}
+          key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift', 'src/**/go.mod') }}
 
       - name: Assemble IPA
         if: always()
