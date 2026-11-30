@@ -1,0 +1,45 @@
+name: Probe runner
+
+# 秒级探测：这台 runner 有哪些 Xcode / iOS SDK / 工具。构建前先跑这个。
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/probe.yml']
+
+jobs:
+  probe:
+    runs-on: macos-26
+    steps:
+      - name: Runner
+        run: |
+          sw_vers
+          uname -m
+          echo "CPU: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)"
+          echo "RAM: $(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 )) GB"
+          df -h /
+
+      - name: Xcode inventory
+        run: |
+          echo "=== /Applications ==="
+          ls -1 /Applications | grep -i '^Xcode' || true
+          echo
+          echo "=== 每个 Xcode 的 iOS SDK ==="
+          for x in /Applications/Xcode*.app; do
+            [ -d "$x" ] || continue
+            v=$(defaults read "$x/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo '?')
+            sdk=$(ls "$x/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" 2>/dev/null | tr '\n' ' ')
+            echo "$(basename "$x")  version=$v  SDKs: $sdk"
+          done
+          echo
+          echo "=== 默认 ==="
+          xcode-select -p
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+
+      - name: Toolchain
+        run: |
+          for c in brew git python3 go ninja cmake meson pkg-config ldid; do
+            if command -v $c >/dev/null; then echo "$c: $($c --version 2>/dev/null | head -1)"; else echo "$c: MISSING"; fi
+          done
+          echo "--- brew 包 ---"
+          brew list --formula 2>/dev/null | head -40 || true
