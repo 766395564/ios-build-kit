@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # OpenMinis 原生依赖：完整编一遍（用于产出可复用的 Release 快照）
 set -eux
+
+export GOEXPERIMENT=jsonv2
+export CGO_ENABLED=1
 [ -f src/ios/Configs/ProviderCustomization.xcconfig ] || \
   cp src/ios/Configs/ProviderCustomization.xcconfig.example \
      src/ios/Configs/ProviderCustomization.xcconfig
