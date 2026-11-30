@@ -65,3 +65,27 @@ jobs:
 | `SDK 版本低于工程要求` | 换 `xcode_app`，或等 runner 镜像更新 |
 | 装到手机报 `Failed to load` | 开 `strip_plugins`，只留主 app |
 | 构建 30 分钟还没完 | 首次编原生依赖正常；填 `cache_key` 后第二次会快很多 |
+
+---
+
+## 用其他智能体 / 外部工具来打包
+
+完整操作手册见 **[AGENTS-FOR-AGENTS.md](AGENTS-FOR-AGENTS.md)** —— 三个 curl 触发、参数全表、快照清单、失败对照、给智能体的提示词模板。
+
+最短路径：
+
+```bash
+# 触发
+curl -X POST -H "Authorization: token $GH_TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/766395564/ios-build-kit/actions/workflows/build-any-repo.yml/dispatches \
+  -d '{"ref":"main","inputs":{"repo":"owner/name","deps_release":"openminis-deps-20261130-0447","prebuild":"bash \"$KIT_DIR/profiles/openminis/prebuild.sh\""}}'
+```
+
+## 依赖快照
+
+| tag | 内容 | 大小 |
+|---|---|---|
+| `openminis-deps-20261130-0447` | LAME + FFmpeg 6.1.2 + iSH + Alpine rootfs + rclone | 52.6 MB（解压 216 MB） |
+
+带快照：Prebuild **2 秒**。无快照：6 分 10 秒。
