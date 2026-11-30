@@ -73,20 +73,42 @@ else
   fi
 
   CONTAINER=""; FLAG=""; SCHEME=""
-  for c in "${CANDS[@]}"; do
-    f="${c%%|*}"; p="${c#*|}"
-    [ -n "${XC_SCHEME_IN:-}" ] && continue
-    sch="$(list_schemes "$f" "$p")"
-    [ -z "$sch" ] && continue
-    log "检查容器 $p（scheme: $(echo $sch | tr '\n' ' ')）"
-    for s in $sch; do
-      if is_app_scheme "$f" "$p" "$s"; then
-        CONTAINER="$p"; FLAG="$f"; SCHEME="$s"
-        log "命中: $p / $s"
-        break 2
-      fi
+
+  # 快速路径：.xcodeproj/.xcworkspace 名字与某个 scheme 同名（大小写无关）→ 直接采用
+  # 绝大多数主工程都是这样命名的（Minis.xcodeproj → Minis），能省掉逐个跑 build settings
+  if [ -z "${XC_SCHEME_IN:-}" ]; then
+    for c in "${CANDS[@]}"; do
+      f="${c%%|*}"; p="${c#*|}"
+      base="$(basename "$p")"; base="${base%.xcworkspace}"; base="${base%.xcodeproj}"
+      sch="$(list_schemes "$f" "$p")"
+      [ -z "$sch" ] && continue
+      for s in $sch; do
+        if [ "$(echo "$s" | tr 'A-Z' 'a-z')" = "$(echo "$base" | tr 'A-Z' 'a-z')" ]; then
+          CONTAINER="$p"; FLAG="$f"; SCHEME="$s"
+          log "同名快速路径命中: $p / $s"
+          break 2
+        fi
+      done
     done
-  done
+  fi
+
+  # 慢路径：逐个验证 PRODUCT_TYPE
+  if [ -z "$SCHEME" ]; then
+    for c in "${CANDS[@]}"; do
+      f="${c%%|*}"; p="${c#*|}"
+      [ -n "${XC_SCHEME_IN:-}" ] && continue
+      sch="$(list_schemes "$f" "$p")"
+      [ -z "$sch" ] && continue
+      log "检查容器 $p（scheme: $(echo $sch | tr '\n' ' ')）"
+      for s in $sch; do
+        if is_app_scheme "$f" "$p" "$s"; then
+          CONTAINER="$p"; FLAG="$f"; SCHEME="$s"
+          log "命中: $p / $s"
+          break 2
+        fi
+      done
+    done
+  fi
 
   # 兜底：没有任何 application scheme，退第一个容器的第一个 scheme
   if [ -z "$SCHEME" ]; then
