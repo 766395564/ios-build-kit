@@ -113,7 +113,7 @@ jobs:
           cat /tmp/detect.out >> $GITHUB_OUTPUT
 
       - name: Restore cache
-        if: inputs.cache_key != ''
+        if: inputs.cache_key != '' && inputs.cache_paths != ''
         uses: actions/cache@v4
         with:
           path: ${{ inputs.cache_paths }}

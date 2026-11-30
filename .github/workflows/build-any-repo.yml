@@ -184,7 +184,7 @@ jobs:
 
       - name: Restore cache
         id: cache
-        if: inputs.cache_key != ''
+        if: inputs.cache_key != '' && inputs.cache_paths != ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ inputs.cache_paths }}
@@ -245,14 +245,15 @@ jobs:
             build 2>&1 | tee xcodebuild.log
 
       - name: Save cache
-        if: always() && inputs.cache_key != '' && steps.cache.outputs.cache-hit != 'true'
+        if: always() && inputs.cache_key != '' && inputs.cache_paths != '' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ inputs.cache_paths }}
           key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift', 'src/**/go.mod') }}
 
       - name: Verify build output
-        if: always()
+        id: verify
+        if: steps.build.outcome == 'success'
         working-directory: src
         run: |
           set -eux
@@ -266,7 +267,7 @@ jobs:
           du -sh "$APP"
 
       - name: Assemble IPA
-        if: always()
+        if: steps.verify.outcome == 'success'
         working-directory: src
         env:
           STRIP: ${{ inputs.strip_plugins }}
