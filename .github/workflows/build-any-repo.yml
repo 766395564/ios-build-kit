@@ -277,6 +277,9 @@ jobs:
 
       - name: xcodebuild
         id: build
+        # 某些老工程在 Xcode 26 下会因 AppIntents 等元数据校验报 BUILD FAILED，
+        # 但 .app 其实已经链接完成。这里不直接判死，交给 Verify build output 判定。
+        continue-on-error: true
         working-directory: src
         env:
           CFG: ${{ inputs.configuration }}
@@ -293,8 +296,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            EXTRACT_APP_INTENTS_METADATA=NO \
+            APP_INTENTS_METADATA_PROCESSING=NO \
             APPINTENTS_METADATA_PROCESSING=NO \
+            EXTRACT_APP_INTENTS_METADATA=NO \
             build 2>&1 | tee xcodebuild.log
 
       - name: Save cache
@@ -307,16 +311,27 @@ jobs:
       - name: Verify build output
         if: always()
         working-directory: src
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          set -eux
+          set -eu
           APP="$(find build/Build/Products -maxdepth 3 -name '*.app' -type d 2>/dev/null | head -1)"
           if [ -z "$APP" ]; then
-            echo "::error::没有生成 .app，构建日志见 xcodebuild.log / artifact"
-            tail -60 xcodebuild.log || true
+            echo "::error::没有生成 .app，构建真的失败了，日志见 xcodebuild.log / artifact"
+            tail -80 xcodebuild.log || true
             exit 1
           fi
           echo "APP=$APP"
           du -sh "$APP"
+          if [ "${BUILD_OUTCOME}" = "failure" ]; then
+            echo "::warning::xcodebuild 报错（$BUILD_OUTCOME），但 .app 已生成，继续打包"
+            echo "### ⚠️ 编译带错误" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            grep -E 'error:' xcodebuild.log | head -10 >> $GITHUB_STEP_SUMMARY || true
+            echo '```' >> $GITHUB_STEP_SUMMARY
+          else
+            echo "编译干净通过"
+          fi
 
       - name: Assemble IPA
         if: always()
