@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # OpenMinis 原生依赖（严格照 BUILDING.md 顺序）
 #
-# 两个优化：
-#   1. 已存在预编译 deps（fetch-deps.sh 放好的）→ 全跳过
-#   2. 逐步断点续传：某一步的产物已在就跳过该步（失败重跑不用从头来）
+# 三层行为：
+#   1. 预编译 deps 已就位 → 跳过本地编译，但**仍然执行构建期配置准备**
+#   2. 逐步断点续传：某步产物已在就跳过该步
+#   3. 全都没有 → 完整编一遍
 set -eux
 
 # 手册: Go 1.25+（rclone-mobile/go.mod 声明 go 1.25.5）
@@ -13,9 +14,20 @@ export CGO_ENABLED=1
 
 have() { [ -e "$1" ]; }
 
-# ---------- 快速全跳过 ----------
+# ---------- 必须无条件执行的构建期准备 ----------
+prepare_configs() {
+  # 手册: 构建期定制项，不填也能编，但 xcconfig 文件必须存在
+  if [ ! -f src/ios/Configs/ProviderCustomization.xcconfig ]; then
+    cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+       src/ios/Configs/ProviderCustomization.xcconfig
+    echo "[openminis] 已生成 ProviderCustomization.xcconfig"
+  fi
+}
+
+# ---------- 1. 预编译依赖就位：只做配置，跳过编译 ----------
 if have deps/frameworks/FFmpeg.framework && have deps/libs && have deps/resources/alpine-rootfs.zip; then
-  echo "[openminis] 预编译依赖已就位，全部跳过"
+  echo "[openminis] 预编译依赖已就位，跳过原生编译"
+  prepare_configs
   du -sh deps/frameworks deps/libs deps/resources
   exit 0
 fi
@@ -31,12 +43,9 @@ export PATH="$HOME/Library/Python/$PYPATH/bin:$PATH"
 command -v meson || python3 -m mesonbuild.mesonmain --version
 meson --version || true
 
-# 手册: 构建期定制项不填也能编
-[ -f src/ios/Configs/ProviderCustomization.xcconfig ] || \
-  cp src/ios/Configs/ProviderCustomization.xcconfig.example \
-     src/ios/Configs/ProviderCustomization.xcconfig
+prepare_configs
 
-# ---------- 逐步续传（手册顺序：LAME -> FFmpeg -> iSH -> rootfs -> rclone）----------
+# ---------- 2. 逐步续传（手册顺序：LAME -> FFmpeg -> iSH -> rootfs -> rclone）----------
 step() {
   local name="$1" marker="$2"; shift 2
   if have "$marker"; then
