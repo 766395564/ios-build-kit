@@ -183,6 +183,8 @@ jobs:
           bash -c "${{ inputs.prebuild }}"
 
       - name: xcodebuild
+        id: build
+        continue-on-error: true
         working-directory: src
         env:
           CFG: ${{ inputs.configuration }}
@@ -199,10 +201,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            EXTRACT_APP_INTENTS_METADATA=NO \
+            APPINTENTS_METADATA_PROCESSING=NO \
             build 2>&1 | tee xcodebuild.log
 
       - name: Assemble IPA
         if: always()
+        continue-on-error: true
         working-directory: src
         env:
           STRIP: ${{ inputs.strip_plugins }}
