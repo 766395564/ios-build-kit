@@ -39,7 +39,7 @@ go version
 # brew 的 python 是 externally-managed，脚本 bin 不在默认 PATH
 python3 -m pip install --break-system-packages --user meson 2>&1 | tail -3 || true
 PYPATH="$(python3 -c 'import sys;print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-export PATH="$HOME/Library/Python/$PYPATH/bin:$PATH"
+export PATH="${HOME}/Library/Python/${PYPATH}/bin:${PATH}"
 command -v meson || python3 -m mesonbuild.mesonmain --version
 meson --version || true
 
@@ -48,11 +48,11 @@ prepare_configs
 # ---------- 2. 逐步续传（手册顺序：LAME -> FFmpeg -> iSH -> rootfs -> rclone）----------
 step() {
   local name="$1" marker="$2"; shift 2
-  if have "$marker"; then
-    echo "[openminis] 跳过 $name（产物已存在: $marker）"
+  if have "${marker}"; then
+    echo "[openminis] 跳过 ${name}（产物已存在: ${marker}）"
     return 0
   fi
-  echo "[openminis] >>> $name"
+  echo "[openminis] >>> ${name}"
   "$@"
 }
 
