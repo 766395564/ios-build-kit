@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# OpenMinis 构建前准备。
-# 若已通过 fetch-deps.sh 放好预编译产物，直接跳过编译。
+# OpenMinis 原生依赖（严格照 BUILDING.md 顺序）
+# 若 deps 产物已就位（fetch-deps.sh 放好的），直接跳过。
 set -eux
 
-# rclone 依赖 encoding/json/v2 的实验 API（json.SkipFunc 等）
-export GOEXPERIMENT=jsonv2
+# 手册: Go 1.25+（rclone-mobile/go.mod 声明 go 1.25.5）
+# runner 上 brew 装的是 1.27.x，与 go-json-experiment 的 encoding/json/v2 实验 API 不兼容
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.25.5}"
 export CGO_ENABLED=1
 
 SKIP=1
@@ -18,13 +19,20 @@ if [ "$SKIP" = "1" ]; then
   exit 0
 fi
 
-echo "[openminis] 未发现预编译依赖，开始编译（约 30-50 分钟）"
+echo "[openminis] 开始编译原生依赖"
+go version
+
+# 手册: 构建期定制项不填也能编
 [ -f src/ios/Configs/ProviderCustomization.xcconfig ] || \
   cp src/ios/Configs/ProviderCustomization.xcconfig.example \
      src/ios/Configs/ProviderCustomization.xcconfig
+
+# 手册顺序: LAME -> FFmpeg -> iSH -> rootfs -> rclone
 ./deps/build_lame.sh
 ./deps/build_ffmpeg.sh
 ./deps/build_ish.sh
 ./deps/prepare_alpine_rootfs.sh
 ./deps/build_rclone_ios.sh
-echo "[openminis] native deps done"
+
+echo "[openminis] done"
+du -sh deps/frameworks deps/libs deps/include deps/resources
