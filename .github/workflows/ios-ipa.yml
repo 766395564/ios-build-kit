@@ -1,0 +1,167 @@
+name: iOS IPA (reusable)
+
+# 给任意仓库复用：在自己仓库里加一个 10 行的 caller 即可。
+#   jobs:
+#     ipa:
+#       uses: 766395564/ios-build-kit/.github/workflows/ios-ipa.yml@main
+#       with:
+#         prebuild: "./deps/build_lame.sh && ./deps/build_ffmpeg.sh"
+#       secrets: inherit
+#
+# 注意：actions/cache 的作用域是**调用方仓库**，所以缓存对每个新仓库都要重新暖一次。
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: '.xcodeproj / .xcworkspace 路径，留空自动探测'
+        type: string
+        required: false
+        default: ''
+      scheme:
+        description: 'scheme，留空自动选'
+        type: string
+        required: false
+        default: ''
+      configuration:
+        type: string
+        required: false
+        default: 'Release'
+      prebuild:
+        description: '构建前命令（编原生依赖）'
+        type: string
+        required: false
+        default: ''
+      cache_key:
+        type: string
+        required: false
+        default: ''
+      cache_paths:
+        type: string
+        required: false
+        default: ''
+      strip_plugins:
+        type: boolean
+        required: false
+        default: false
+      sign_adhoc:
+        type: boolean
+        required: false
+        default: true
+      xcode_app:
+        type: string
+        required: false
+        default: ''
+      artifact_name:
+        type: string
+        required: false
+        default: 'ipa'
+    outputs:
+      scheme:
+        description: '实际使用的 scheme'
+        value: ${{ jobs.build.outputs.scheme }}
+      ipa:
+        description: 'ipa 文件名'
+        value: ${{ jobs.build.outputs.ipa }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 300
+    outputs:
+      scheme: ${{ steps.det.outputs.XC_SCHEME }}
+      ipa: ${{ steps.pack.outputs.ipa }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: |
+          brew install ninja llvm libarchive pkg-config 2>/dev/null || true
+          python3 -m pip install --break-system-packages --user meson 2>/dev/null || true
+
+      - name: Select Xcode
+        env:
+          XCODE_APP: ${{ inputs.xcode_app }}
+        run: |
+          set -eux
+          if [ -n "$XCODE_APP" ] && [ -d "/Applications/$XCODE_APP" ]; then
+            X="/Applications/$XCODE_APP"
+          else
+            X="$(ls -1d /Applications/Xcode*.app 2>/dev/null | sort -rV | head -1)"
+          fi
+          echo "selected: $X"
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Detect project
+        id: det
+        env:
+          XC_SCHEME_IN: ${{ inputs.scheme }}
+          XC_CONTAINER_IN: ${{ inputs.project }}
+          XC_CONFIG: ${{ inputs.configuration }}
+        run: |
+          set -eux
+          KIT="$(mktemp -d)"
+          git clone --depth 1 https://github.com/766395564/ios-build-kit "$KIT/kit"
+          bash "$KIT/kit/scripts/detect-xcode-project.sh" . | tee /tmp/detect.out
+          cat /tmp/detect.out >> $GITHUB_OUTPUT
+
+      - name: Restore cache
+        if: inputs.cache_key != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ inputs.cache_paths }}
+          key: ${{ inputs.cache_key }}-${{ github.sha }}
+          restore-keys: |
+            ${{ inputs.cache_key }}-
+
+      - name: Prebuild
+        if: inputs.prebuild != ''
+        run: bash -c "${{ inputs.prebuild }}"
+
+      - name: xcodebuild
+        env:
+          CFG: ${{ inputs.configuration }}
+          CONT: ${{ steps.det.outputs.XC_CONTAINER }}
+          FLAG: ${{ steps.det.outputs.XC_CONTAINER_FLAG }}
+          SCH: ${{ steps.det.outputs.XC_SCHEME }}
+        run: |
+          set -o pipefail
+          xcodebuild "$FLAG" "$CONT" -scheme "$SCH" -configuration "$CFG" \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log
+
+      - name: Assemble IPA
+        id: pack
+        if: always()
+        env:
+          STRIP: ${{ inputs.strip_plugins }}
+          SIGN: ${{ inputs.sign_adhoc }}
+          SCH: ${{ steps.det.outputs.XC_SCHEME }}
+        run: |
+          set -eux
+          KIT="$(mktemp -d)"
+          git clone --depth 1 https://github.com/766395564/ios-build-kit "$KIT/kit"
+          EXTRA=""
+          [ "$STRIP" = "true" ] && EXTRA="$EXTRA --strip-plugins"
+          [ "$SIGN" = "true" ] || EXTRA="$EXTRA --no-sign"
+          NAME="${SCH:-app}"
+          bash "$KIT/kit/scripts/assemble-ipa.sh" build/Build/Products "out/$NAME.ipa" $EXTRA
+          echo "ipa=$NAME.ipa" >> $GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: |
+            out/*.ipa
+            xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 14
