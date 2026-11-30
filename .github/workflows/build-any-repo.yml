@@ -105,6 +105,59 @@ jobs:
           fi
           cd src && git log -1 --oneline && du -sh .
 
+      - name: Survey build docs
+        working-directory: src
+        run: |
+          set -u
+          echo "=================================================="
+          echo " 仓库自带的构建文档（必须先读，照它来）"
+          echo "=================================================="
+
+          FOUND=0
+          for f in BUILDING.md BUILD.md BUILDING BUILD.txt CONTRIBUTING.md \
+                   docs/BUILDING.md docs/BUILD.md docs/build.md \
+                   .github/CONTRIBUTING.md INSTALL.md SETUP.md; do
+            if [ -f "$f" ]; then
+              FOUND=1
+              echo ""
+              echo "----- $f ($(wc -l < "$f") 行) -----"
+              # 优先打印与构建/依赖相关的段落
+              sed -n '1,60p' "$f"
+              echo "  ...（其余见仓库原文）"
+            fi
+          done
+
+          # README 里通常有一小段 "Build / Building / 编译 / 构建"
+          if [ -f README.md ]; then
+            echo ""
+            echo "----- README.md 中的构建相关行 -----"
+            grep -n -iE '(brew install|pip3? install|npm install|pod install|swift build|xcodebuild|go install|./deps/|build\.sh|Building|Build from source|构建|编译|依赖)' README.md \
+              | head -40 || echo "  （未发现明显的构建说明）"
+          fi
+
+          if [ "$FOUND" = "0" ] && [ ! -f README.md ]; then
+            echo "  ⚠️ 仓库里没有任何构建文档，只能靠自动探测"
+          fi
+
+          echo ""
+          echo "----- 依赖清单文件 -----"
+          for f in Package.swift Package.resolved Podfile Podfile.lock Cartfile \
+                   go.mod rust-toolchain.toml Cargo.toml package.json \
+                   .swift-version .xcode-version Makefile CMakeLists.txt meson.build; do
+            [ -f "$f" ] && echo "  存在: $f"
+          done
+
+          # 版本声明直接打出来，这是 gotoolchain 的依据
+          if [ -f go.mod ]; then
+            echo ""
+            echo "----- go.mod 版本声明（据此设置 gotoolchain）-----"
+            grep -E '^go ' go.mod || true
+          fi
+          if [ -f .swift-version ]; then
+            echo "----- .swift-version -----"; cat .swift-version
+          fi
+          echo "=================================================="
+
       - name: Select Xcode
         id: xcode
         env:
@@ -184,7 +237,7 @@ jobs:
 
       - name: Restore cache
         id: cache
-        if: inputs.cache_key != '' && inputs.cache_paths != ''
+        if: inputs.cache_key != ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ inputs.cache_paths }}
@@ -245,15 +298,14 @@ jobs:
             build 2>&1 | tee xcodebuild.log
 
       - name: Save cache
-        if: always() && inputs.cache_key != '' && inputs.cache_paths != '' && steps.cache.outputs.cache-hit != 'true'
+        if: always() && inputs.cache_key != '' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ inputs.cache_paths }}
           key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift', 'src/**/go.mod') }}
 
       - name: Verify build output
-        id: verify
-        if: steps.build.outcome == 'success'
+        if: always()
         working-directory: src
         run: |
           set -eux
@@ -267,7 +319,7 @@ jobs:
           du -sh "$APP"
 
       - name: Assemble IPA
-        if: steps.verify.outcome == 'success'
+        if: always()
         working-directory: src
         env:
           STRIP: ${{ inputs.strip_plugins }}
