@@ -1,92 +1,103 @@
 #!/usr/bin/env bash
-# 通用 iOS 工程探测：找 .xcworkspace / .xcodeproj，挑一个真能产出 .app 的 scheme。
-# 用法:
-#   detect-xcode-project.sh <搜索根目录>
-# 输出（KEY=VALUE）:
-#   XC_CONTAINER / XC_CONTAINER_FLAG / XC_SCHEME / XC_BUNDLE_ID
+# 通用 iOS 工程探测。
+# 关键点：
+#   1. 排除子模块/vendor/deps 里的 .xcodeproj（iSH 这类依赖会自带完整工程，误选就编错东西）
+#   2. 候选按路径深度排序，浅的优先（主工程通常在仓库上层）
+#   3. scheme 必须真的能产出 .app（PRODUCT_TYPE=application）才算数
 set -uo pipefail
 
 ROOT="${1:-.}"
 cd "$ROOT" || { echo "ERR: cannot cd $ROOT" >&2; exit 1; }
 log() { echo "[detect] $*" >&2; }
 
-# ---------- 1. 找容器 ----------
-WS="$(find . -maxdepth 4 -name '*.xcworkspace' \
-        -not -path '*/Pods/*' -not -path '*/Carthage/*' \
-        -not -path '*/.build/*' -not -path '*/build/*' 2>/dev/null | sort | head -1)"
-PROJ="$(find . -maxdepth 4 -name '*.xcodeproj' \
-        -not -path '*/Pods/*' -not -path '*/Carthage/*' \
-        -not -path '*/.build/*' -not -path '*/build/*' 2>/dev/null | sort | head -1)"
+EXCLUDES=(-not -path '*/Pods/*' -not -path '*/Carthage/*' -not -path '*/.build/*'
+          -not -path '*/build/*' -not -path '*/deps/*' -not -path '*/vendor/*'
+          -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/submodules/*')
 
-CONTAINER=""; FLAG=""
-if [ -n "${XC_CONTAINER_IN:-}" ]; then
-  CONTAINER="$XC_CONTAINER_IN"
-  case "$CONTAINER" in
-    *.xcworkspace) FLAG="-workspace" ;;
-    *.xcodeproj)   FLAG="-project" ;;
-  esac
-  log "显式容器: $CONTAINER"
-elif [ -n "$WS" ]; then
-  CONTAINER="$WS"; FLAG="-workspace"; log "自动 workspace: $WS"
-elif [ -n "$PROJ" ]; then
-  CONTAINER="$PROJ"; FLAG="-project"; log "自动 project: $PROJ"
-else
-  echo "ERR: 没找到 .xcworkspace 也没有 .xcodeproj（深度 4）" >&2
-  exit 2
-fi
-CONTAINER="${CONTAINER#./}"
+collect() {
+  local pat="$1"
+  find . -maxdepth 5 -name "$pat" -type d "${EXCLUDES[@]}" 2>/dev/null \
+    | sed 's|^\./||' \
+    | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2
+}
 
-# ---------- 2. 列 scheme ----------
-LIST_JSON="$(xcodebuild -list "$FLAG" "$CONTAINER" -json 2>/dev/null)"
-if [ -n "$LIST_JSON" ] && printf '%s' "$LIST_JSON" | grep -q '"schemes"'; then
-  SCHEMES="$(printf '%s' "$LIST_JSON" | python3 -c '
+list_schemes() {
+  local flag="$1" cont="$2"
+  local j
+  j="$(xcodebuild -list "$flag" "$cont" -json 2>/dev/null)"
+  if [ -n "$j" ] && printf '%s' "$j" | grep -q '"schemes"'; then
+    printf '%s' "$j" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 for k in ("workspace","project"):
     if k in d:
         for s in d[k].get("schemes",[]): print(s)
-')"
-else
-  log "回退文本解析"
-  LIST_TXT="$(xcodebuild -list "$FLAG" "$CONTAINER" 2>&1)"
-  echo "$LIST_TXT" >&2
-  SCHEMES="$(echo "$LIST_TXT" | awk '/Schemes:/{f=1;next} f&&NF{print $1}')"
-fi
-[ -z "${SCHEMES:-}" ] && { echo "ERR: 没有解析到 scheme" >&2; exit 3; }
-log "候选 scheme: $(echo $SCHEMES | tr '\n' ' ')"
-
-# ---------- 3. 验证 scheme 能产出 application ----------
-is_app_scheme() {
-  local s="$1"
-  local out
-  out="$(xcodebuild -showBuildSettings "$FLAG" "$CONTAINER" -scheme "$s" -configuration "${XC_CONFIG:-Release}" 2>/dev/null \
-        | awk -F' = ' '/^ *PRODUCT_TYPE /{print $2; exit}')"
-  [ "$out" = "com.apple.product-type.application" ]
+'
+  else
+    xcodebuild -list "$flag" "$cont" 2>/dev/null \
+      | awk '/Schemes:/{f=1;next} f&&NF{print $1}'
+  fi
 }
 
-if [ -n "${XC_SCHEME_IN:-}" ]; then
-  SCHEME="$XC_SCHEME_IN"; log "显式 scheme: $SCHEME"
-else
-  # 先按名字排除明显不是 app 的，再逐个验证 PRODUCT_TYPE
-  CAND="$(echo "$SCHEMES" | grep -viE 'test|uitest|extension|widget|share|framework|static|prv|lib$')"
-  [ -z "$CAND" ] && CAND="$SCHEMES"
-  SCHEME=""
-  N=0
-  for s in $CAND; do
-    N=$((N+1)); [ "$N" -gt 8 ] && break
-    if is_app_scheme "$s"; then SCHEME="$s"; log "验证通过（application）: $s"; break; fi
-    log "跳过非 app scheme: $s"
-  done
-  # 兜底：全部候选都不行时，扩到全集再试
-  if [ -z "$SCHEME" ]; then
-    for s in $SCHEMES; do
-      if is_app_scheme "$s"; then SCHEME="$s"; log "兜底命中: $s"; break; fi
-    done
+is_app_scheme() {
+  local flag="$1" cont="$2" s="$3"
+  local pt
+  pt="$(xcodebuild -showBuildSettings "$flag" "$cont" -scheme "$s" -configuration "${XC_CONFIG:-Release}" 2>/dev/null \
+        | awk -F' = ' '/^ *PRODUCT_TYPE /{print $2; exit}')"
+  [ "$pt" = "com.apple.product-type.application" ]
+}
+
+# ---------- 显式指定 ----------
+if [ -n "${XC_CONTAINER_IN:-}" ]; then
+  CONTAINER="${XC_CONTAINER_IN#./}"
+  case "$CONTAINER" in
+    *.xcworkspace) FLAG="-workspace" ;;
+    *.xcodeproj)   FLAG="-project" ;;
+    *) echo "ERR: 无法识别的容器 $CONTAINER" >&2; exit 2 ;;
+  esac
+  SCHEMES="$(list_schemes "$FLAG" "$CONTAINER")"
+  if [ -n "${XC_SCHEME_IN:-}" ]; then SCHEME="$XC_SCHEME_IN"; else
+    SCHEME="$(echo "$SCHEMES" | head -1)"
+    for s in $SCHEMES; do is_app_scheme "$FLAG" "$CONTAINER" "$s" && { SCHEME="$s"; break; }; done
   fi
-  [ -z "$SCHEME" ] && SCHEME="$(echo "$CAND" | head -1)" && log "无 application target，退回名字启发式: $SCHEME"
+  log "显式容器 $CONTAINER / scheme $SCHEME"
+else
+  # 候选：workspace 优先于 project；同等则浅路径优先
+  CANDS=()
+  while IFS= read -r w; do [ -n "$w" ] && CANDS+=("-workspace|$w"); done < <(collect '*.xcworkspace')
+  while IFS= read -r p; do [ -n "$p" ] && CANDS+=("-project|$p"); done < <(collect '*.xcodeproj')
+
+  if [ ${#CANDS[@]} -eq 0 ]; then
+    echo "ERR: 没找到 .xcworkspace 也没找到 .xcodeproj" >&2
+    exit 3
+  fi
+
+  CONTAINER=""; FLAG=""; SCHEME=""
+  for c in "${CANDS[@]}"; do
+    f="${c%%|*}"; p="${c#*|}"
+    [ -n "${XC_SCHEME_IN:-}" ] && continue
+    sch="$(list_schemes "$f" "$p")"
+    [ -z "$sch" ] && continue
+    log "检查容器 $p（scheme: $(echo $sch | tr '\n' ' ')）"
+    for s in $sch; do
+      if is_app_scheme "$f" "$p" "$s"; then
+        CONTAINER="$p"; FLAG="$f"; SCHEME="$s"
+        log "命中: $p / $s"
+        break 2
+      fi
+    done
+  done
+
+  # 兜底：没有任何 application scheme，退第一个容器的第一个 scheme
+  if [ -z "$SCHEME" ]; then
+    first="${CANDS[0]}"; FLAG="${first%%|*}"; CONTAINER="${first#*|}"
+    SCHEME="$(list_schemes "$FLAG" "$CONTAINER" | head -1)"
+    log "无 application target，兜底: $CONTAINER / $SCHEME"
+  fi
 fi
 
-# ---------- 4. bundle id ----------
+[ -z "$CONTAINER" ] && { echo "ERR: 未能确定工程" >&2; exit 4; }
+
 BUNDLE_ID=""
 BS="$(xcodebuild -showBuildSettings "$FLAG" "$CONTAINER" -scheme "$SCHEME" -configuration "${XC_CONFIG:-Release}" 2>/dev/null)"
 [ -n "$BS" ] && BUNDLE_ID="$(echo "$BS" | awk -F' = ' '/ PRODUCT_BUNDLE_IDENTIFIER /{print $2; exit}' | tr -d ' ')"
