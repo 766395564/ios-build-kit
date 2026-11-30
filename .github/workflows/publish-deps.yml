@@ -1,0 +1,111 @@
+name: Publish native deps
+
+# 编一次原生依赖，打包成 Release 附件，供以后所有构建复用。
+# 跑完的产物形态: deps-<profile>.tar.zst，解压后是 deps/{libs,frameworks,include,resources}
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: '依赖 profile（对应 profiles/<name>/publish.sh）'
+        required: true
+        default: 'openminis'
+      repo:
+        description: '从哪个仓库编（默认上游）'
+        required: false
+        default: 'OpenMinis/OpenMinis'
+      min_sdk:
+        description: 'iOS SDK 版本'
+        required: false
+        default: '26.2'
+      install:
+        description: 'brew 包'
+        required: false
+        default: 'go ninja llvm libarchive pkg-config lld zstd'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kit
+
+      - name: Clone source
+        env:
+          REPO_INPUT: ${{ inputs.repo }}
+        run: |
+          set -eux
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            "https://github.com/$REPO_INPUT" src
+          cd src && git log -1 --oneline
+
+      - name: Select Xcode
+        env:
+          MIN_SDK: ${{ inputs.min_sdk }}
+        run: |
+          set -eux
+          python3 - "$MIN_SDK" <<'PY' > /tmp/pick
+          import sys, glob, plistlib, re, os
+          tgt=tuple(map(int,(sys.argv[1].split(".")+["0"])[:2]))
+          c=[]
+          for app in glob.glob("/Applications/Xcode*.app"):
+              sdks=glob.glob(os.path.join(app,"Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk"))
+              best=(0,0)
+              for s in sdks:
+                  m=re.search(r"iPhoneOS([\d.]+)\.sdk$",s)
+                  if m:
+                      v=tuple(map(int,(m.group(1).split(".")+["0"])[:2]))
+                      best=max(best,v)
+              c.append((best,app))
+          ok=[x for x in c if x[0]>=tgt]
+          ok.sort(key=lambda x:x[0])
+          print((ok[0] if ok else c[-1])[1])
+          PY
+          APP="$(cat /tmp/pick)"
+          echo "selected: $APP"
+          sudo xcode-select -s "$APP"
+          xcodebuild -version
+
+      - name: Install packages
+        run: brew install ${{ inputs.install }} || true
+
+      - name: Build deps
+        working-directory: src
+        env:
+          KIT_DIR: ${{ github.workspace }}/kit
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -eux
+          export PATH="$HOME/Library/Python/3.15/bin:$PATH"
+          python3 -m pip install --break-system-packages --user meson || true
+          bash "$KIT_DIR/profiles/$PROFILE/publish.sh"
+
+      - name: Pack
+        id: pack
+        working-directory: src
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -eux
+          OUT="deps-$PROFILE.tar.zst"
+          tar --zstd -cf "$OUT" deps/libs deps/frameworks deps/include deps/resources
+          ls -lh "$OUT"
+          echo "file=$OUT" >> $GITHUB_OUTPUT
+          echo "tag=$PROFILE-deps-$(date -u +%Y%m%d-%H%M)" >> $GITHUB_OUTPUT
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: 766395564/ios-build-kit
+          tag_name: ${{ steps.pack.outputs.tag }}
+          name: deps ${{ inputs.profile }} ${{ github.run_id }}
+          body: |
+            预编译原生依赖（${{ inputs.profile }}），供 ios-build-kit 复用。
+            用法：scripts/fetch-deps.sh 766395564/ios-build-kit ${{ steps.pack.outputs.tag }} .
+          files: src/${{ steps.pack.outputs.file }}
+          token: ${{ secrets.GITHUB_TOKEN }}
