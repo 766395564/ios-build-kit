@@ -12,6 +12,77 @@
 
 ---
 
+---
+
+## 零、动手前必做：读仓库自己的构建手册
+
+**这一步不能跳。** 每个项目作者都会把自己的构建方式写下来，而通用探测只能猜。跳过这一步的代价是反复失败 —— 我在 OpenMinis 上白跑了四轮，原因全都在它自己的 `BUILDING.md` 里写着。
+
+### 自动扫描（已内置）
+
+`build-any-repo` 的 `Survey build docs` 步骤会自动找并打印这些文件的前 60 行：
+
+```
+BUILDING.md  BUILD.md  BUILDING  BUILD.txt  CONTRIBUTING.md
+docs/BUILDING.md  docs/BUILD.md  docs/build.md
+.github/CONTRIBUTING.md  INSTALL.md  SETUP.md
+```
+
+同时从 `README.md` 里 grep 出构建相关行，并列出所有依赖清单文件：
+
+```
+Package.swift / Package.resolved / Podfile / Podfile.lock / Cartfile
+go.mod / rust-toolchain.toml / Cargo.toml / package.json
+.swift-version / Makefile / CMakeLists.txt / meson.build
+```
+
+日志开头就能看到，不用单独去翻仓库。
+
+### 从手册里要提取的四类信息
+
+| 类型 | 例子（OpenMinis 的 BUILDING.md） | 对应参数 |
+|---|---|---|
+| 工具链版本 | `Go | 1.25+ (brew install go)` + `go.mod` 写 `go 1.25.5` | `gotoolchain: go1.25.5` |
+| 必装系统包 | `brew install ninja llvm libarchive pkg-config` | `install: "ninja llvm libarchive pkg-config"` |
+| 额外组件 | `xcodebuild -downloadComponent MetalToolchain` | `metal: true` |
+| 原生依赖构建顺序 | `build_lame.sh` → `build_ffmpeg.sh` → `build_ish.sh` → ... | `prebuild` 里的 profile 脚本 |
+
+### 一个真实的反面例子
+
+OpenMinis 的 `BUILDING.md` 明写：
+
+```
+| Python 3 + Meson | pip3 install meson |
+| Go | **1.25+** (`brew install go`), for rclone |
+```
+
+我第一次没照着做，自己拼了命令，结果：
+
+```
+❌ Meson is required. Install with: pip3 install meson
+undefined: json.SkipFunc        ← Go 版本不对，1.27 里那套实验 API 已经变了
+```
+
+补上 `pip3 install meson` + `GOTOOLCHAIN=go1.25.5` 之后，一次就过。
+
+### 手册与自动探测的优先级
+
+```
+仓库手册明确写的  >  go.mod / Package.swift 等清单文件  >  通用探测
+```
+
+三者冲突时以手册为准。手册说要特殊编译参数、特殊 target、特殊环境变量，就按手册来，别指望自动探测能猜对。
+
+### 手册没说的情况
+
+有些仓库的构建说明散在 README、issue、wiki 里，或者根本没有。这时候：
+
+1. 看 `Package.swift` / `Podfile` 判断依赖形态
+2. 看有没有 `.xcodeproj` / `.xcworkspace`，以及 `xcodebuild -list` 的输出
+3. 先跑一次，让 `xcodebuild.log` 说话
+
+不要在没有依据的情况下凭经验堆参数。
+
 ## 一、最简用法：三个 curl 搞定
 
 ### 1. 触发构建
@@ -240,15 +311,32 @@ Xcode_26.6     SDK 26.5    默认
 用 GitHub Actions 打包 iOS 工程。
 
 套件仓库: 766395564/ios-build-kit（public）
-触发: POST /repos/766395564/ios-build-kit/actions/workflows/build-any-repo.yml/dispatches
-参数: {"ref":"main","inputs":{"repo":"<目标仓库>","deps_release":"openminis-deps-20261130-0447","prebuild":"bash \"$KIT_DIR/profiles/openminis/prebuild.sh\""}}
+
+【第一步 — 必做，不许跳】
+clone 目标仓库，读它自己的构建手册：BUILDING.md / BUILD.md / CONTRIBUTING.md /
+docs/BUILD*.md，以及 README 里 Build 段落、go.mod 的 go 行、Package.swift。
+从中提取：需要的 brew 包、Go 版本、额外组件（如 Metal Toolchain）、原生依赖构建顺序。
+手册写的优先于一切自动探测。
+
+【第二步 — 触发】
+POST /repos/766395564/ios-build-kit/actions/workflows/build-any-repo.yml/dispatches
+参数: {"ref":"main","inputs":{
+  "repo":"<目标仓库>",
+  "install":"<手册要求的 brew 包>",
+  "gotoolchain":"<go.mod 里的版本，如 go1.25.5>",
+  "metal":<手册要求就填 true>,
+  "deps_release":"openminis-deps-20261130-0447",
+  "prebuild":"bash \"$KIT_DIR/profiles/openminis/prebuild.sh\""
+}}
+
 需要 token: repo + workflow scope
 产物: 下载 artifact zip，里面 out/<Scheme>.ipa 是 adhoc 签名包，TrollStore 可装
-注意:
-1. 下载 artifact 必须两步（先取 redirect_url，再不带 auth 下载），否则 403
-2. 依赖 Go 的项目要填 gotoolchain，值取项目 go.mod 的 go 行
+
+【注意】
+1. 日志开头有 "Survey build docs" 一节，自动打印了仓库的构建手册，先看那里
+2. 下载 artifact 必须两步（先取 redirect_url，再不带 auth 下载），否则 403
 3. 失败先看 artifact 里的 xcodebuild.log
-4. 详细参数与坑见仓库 README.md 和 AGENTS-FOR-AGENTS.md
+4. 详细参数与坑见 README.md 和 AGENTS-FOR-AGENTS.md
 ```
 
 ---
