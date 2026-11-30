@@ -18,10 +18,11 @@ done
 
 log() { echo "[ipa] $*"; }
 
-APP="$(find "$PRODUCTS" -maxdepth 1 -name '*.app' -type d | head -1)"
+# 递归找（xcodebuild -derivedDataPath build 时产物在 build/Build/Products/<Config>-<sdk>/ 下）
+APP="$(find "$PRODUCTS" -maxdepth 3 -name '*.app' -type d -not -path '*/.app/*' 2>/dev/null | head -1)"
 if [ -z "$APP" ]; then
   echo "ERR: $PRODUCTS 下没有 .app" >&2
-  ls -la "$PRODUCTS" >&2
+  find "$PRODUCTS" -maxdepth 3 -type d 2>/dev/null | head -20 >&2
   exit 1
 fi
 log "app: $APP"
