@@ -1,0 +1,187 @@
+name: Build IPA (any repo)
+
+# 通用入口：填一个 GitHub 仓库地址，云端 macOS 构建出 ipa。
+# 不需要目标仓库本身有任何 CI 配置。
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: '目标仓库（owner/name 或完整 URL）'
+        required: true
+      ref:
+        description: '分支 / tag / commit（留空用默认分支）'
+        required: false
+        default: ''
+      project:
+        description: '.xcodeproj / .xcworkspace 路径（留空自动探测）'
+        required: false
+        default: ''
+      scheme:
+        description: 'scheme（留空自动选主 scheme）'
+        required: false
+        default: ''
+      configuration:
+        description: 'Debug / Release'
+        required: false
+        default: 'Release'
+      prebuild:
+        description: '构建前命令（多行，编原生依赖用；留空跳过）'
+        required: false
+        default: ''
+      strip_plugins:
+        description: '删除 PlugIns（扩展签名装不上时打开）'
+        type: boolean
+        required: false
+        default: false
+      sign_adhoc:
+        description: 'adhoc 签名（TrollStore 安装需要）'
+        type: boolean
+        required: false
+        default: true
+      xcode_app:
+        description: 'Xcode 名字（如 Xcode_26.2.app，留空自动挑）'
+        required: false
+        default: ''
+      cache_key:
+        description: '缓存 key 前缀（同一仓库重复构建填同一个值可加速）'
+        required: false
+        default: ''
+      cache_paths:
+        description: '要缓存的路径，逗号分隔（如 deps/libs,deps/frameworks）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-26
+    outputs:
+      sdk: ${{ steps.p.outputs.sdk }}
+    steps:
+      - id: p
+        run: |
+          echo "--- Xcode ---"
+          ls -1 /Applications | grep -i '^Xcode' || true
+          echo "sdk=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo unknown)" >> $GITHUB_OUTPUT
+          xcodebuild -version || true
+
+  build:
+    needs: probe
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - name: Checkout build kit (脚本)
+        uses: actions/checkout@v4
+        with:
+          repository: 766395564/ios-build-kit
+          path: kit
+
+      - name: Clone target repo
+        env:
+          REPO_INPUT: ${{ inputs.repo }}
+          REF_INPUT: ${{ inputs.ref }}
+        run: |
+          set -eux
+          REPO="$REPO_INPUT"
+          case "$REPO" in
+            http*|git@*) : ;;
+            *) REPO="https://github.com/$REPO" ;;
+          esac
+          mkdir -p src
+          if ! git clone --depth 1 ${REF_INPUT:+-b "$REF_INPUT"} --recurse-submodules --shallow-submodules "$REPO" src; then
+            echo "::error::clone failed: $REPO"
+            exit 1
+          fi
+          cd src && git log -1 --oneline
+
+      - name: Select Xcode
+        env:
+          XCODE_APP: ${{ inputs.xcode_app }}
+        run: |
+          set -eux
+          pick() {
+            if [ -n "$XCODE_APP" ] && [ -d "/Applications/$XCODE_APP" ]; then
+              echo "/Applications/$XCODE_APP"; return
+            fi
+            ls -1d /Applications/Xcode*.app 2>/dev/null | sort -rV | head -1
+          }
+          X="$(pick)"
+          echo "selected: $X"
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Detect project
+        id: det
+        working-directory: src
+        env:
+          XC_SCHEME_IN: ${{ inputs.scheme }}
+          XC_CONTAINER_IN: ${{ inputs.project }}
+          XC_CONFIG: ${{ inputs.configuration }}
+        run: |
+          set -eux
+          bash ../kit/scripts/detect-xcode-project.sh . | tee /tmp/detect.out
+          cat /tmp/detect.out >> $GITHUB_OUTPUT
+
+      - name: Restore cache
+        if: inputs.cache_key != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ inputs.cache_paths }}
+          key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile','src/**/*.sh') }}
+          restore-keys: |
+            ${{ inputs.cache_key }}-
+
+      - name: Prebuild (native deps)
+        if: inputs.prebuild != ''
+        working-directory: src
+        run: |
+          set -eux
+          bash -c "${{ inputs.prebuild }}"
+
+      - name: xcodebuild
+        working-directory: src
+        env:
+          CFG: ${{ inputs.configuration }}
+          CONT: ${{ steps.det.outputs.XC_CONTAINER }}
+          FLAG: ${{ steps.det.outputs.XC_CONTAINER_FLAG }}
+          SCH: ${{ steps.det.outputs.XC_SCHEME }}
+        run: |
+          set -o pipefail
+          xcodebuild "$FLAG" "$CONT" \
+            -scheme "$SCH" \
+            -configuration "$CFG" \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log
+
+      - name: Assemble IPA
+        if: always()
+        working-directory: src
+        env:
+          STRIP: ${{ inputs.strip_plugins }}
+          SIGN: ${{ inputs.sign_adhoc }}
+          SCH: ${{ steps.det.outputs.XC_SCHEME }}
+        run: |
+          set -eux
+          EXTRA=""
+          [ "$STRIP" = "true" ] && EXTRA="$EXTRA --strip-plugins"
+          [ "$SIGN" = "true" ] || EXTRA="$EXTRA --no-sign"
+          bash ../kit/scripts/assemble-ipa.sh build/Build/Products out/$SCH.ipa $EXTRA
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-${{ github.run_id }}
+          path: |
+            src/out/*.ipa
+            src/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 14
