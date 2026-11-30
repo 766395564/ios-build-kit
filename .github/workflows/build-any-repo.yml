@@ -224,7 +224,6 @@ jobs:
 
       - name: xcodebuild
         id: build
-        continue-on-error: true
         working-directory: src
         env:
           CFG: ${{ inputs.configuration }}
@@ -252,9 +251,22 @@ jobs:
           path: ${{ inputs.cache_paths }}
           key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift', 'src/**/go.mod') }}
 
+      - name: Verify build output
+        if: always()
+        working-directory: src
+        run: |
+          set -eux
+          APP="$(find build/Build/Products -maxdepth 3 -name '*.app' -type d 2>/dev/null | head -1)"
+          if [ -z "$APP" ]; then
+            echo "::error::没有生成 .app，构建日志见 xcodebuild.log / artifact"
+            tail -60 xcodebuild.log || true
+            exit 1
+          fi
+          echo "APP=$APP"
+          du -sh "$APP"
+
       - name: Assemble IPA
         if: always()
-        continue-on-error: true
         working-directory: src
         env:
           STRIP: ${{ inputs.strip_plugins }}
