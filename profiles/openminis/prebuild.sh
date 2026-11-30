@@ -3,6 +3,10 @@
 # 若已通过 fetch-deps.sh 放好预编译产物，直接跳过编译。
 set -eux
 
+# rclone 依赖 encoding/json/v2 的实验 API（json.SkipFunc 等）
+export GOEXPERIMENT=jsonv2
+export CGO_ENABLED=1
+
 SKIP=1
 [ -d deps/frameworks ] || SKIP=0
 [ -d deps/libs ] || SKIP=0
