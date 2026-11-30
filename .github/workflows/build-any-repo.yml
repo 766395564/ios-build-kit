@@ -25,8 +25,20 @@ on:
         description: 'Debug / Release'
         required: false
         default: 'Release'
+      min_sdk:
+        description: '要求的最低 iOS SDK（如 26.2）；自动挑满足的最低 Xcode，留空用最新'
+        required: false
+        default: ''
+      xcode_app:
+        description: '直接指定 Xcode（如 Xcode_26.2.app），优先于 min_sdk'
+        required: false
+        default: ''
       prebuild:
-        description: '构建前命令（多行，编原生依赖用；留空跳过）'
+        description: '构建前命令（多行）。可用 $KIT_DIR 指向本 kit 仓库'
+        required: false
+        default: ''
+      install:
+        description: '构建前要 brew 安装的包（空格分隔）'
         required: false
         default: ''
       strip_plugins:
@@ -39,10 +51,6 @@ on:
         type: boolean
         required: false
         default: true
-      xcode_app:
-        description: 'Xcode 名字（如 Xcode_26.2.app，留空自动挑）'
-        required: false
-        default: ''
       cache_key:
         description: '缓存 key 前缀（同一仓库重复构建填同一个值可加速）'
         required: false
@@ -56,22 +64,9 @@ permissions:
   contents: read
 
 jobs:
-  probe:
-    runs-on: macos-26
-    outputs:
-      sdk: ${{ steps.p.outputs.sdk }}
-    steps:
-      - id: p
-        run: |
-          echo "--- Xcode ---"
-          ls -1 /Applications | grep -i '^Xcode' || true
-          echo "sdk=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo unknown)" >> $GITHUB_OUTPUT
-          xcodebuild -version || true
-
   build:
-    needs: probe
     runs-on: macos-26
-    timeout-minutes: 300
+    timeout-minutes: 330
     steps:
       - name: Checkout build kit (脚本)
         uses: actions/checkout@v4
@@ -95,24 +90,66 @@ jobs:
             echo "::error::clone failed: $REPO"
             exit 1
           fi
-          cd src && git log -1 --oneline
+          cd src && git log -1 --oneline && du -sh .
 
       - name: Select Xcode
+        id: xcode
         env:
           XCODE_APP: ${{ inputs.xcode_app }}
+          MIN_SDK: ${{ inputs.min_sdk }}
         run: |
           set -eux
-          pick() {
-            if [ -n "$XCODE_APP" ] && [ -d "/Applications/$XCODE_APP" ]; then
-              echo "/Applications/$XCODE_APP"; return
-            fi
-            ls -1d /Applications/Xcode*.app 2>/dev/null | sort -rV | head -1
-          }
-          X="$(pick)"
-          echo "selected: $X"
-          sudo xcode-select -s "$X"
+          python3 - "$XCODE_APP" "$MIN_SDK" <<'PY' > /tmp/xcode.pick
+          import os, sys, glob, plistlib, subprocess, re
+          want_app, min_sdk = sys.argv[1].strip(), sys.argv[2].strip()
+          cands = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              pl = os.path.join(app, "Contents", "Info.plist")
+              try:
+                  ver = plistlib.load(open(pl, "rb")).get("CFBundleShortVersionString", "0")
+              except Exception:
+                  ver = "0"
+              sdks = glob.glob(os.path.join(app, "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk"))
+              best = "0"
+              for s in sdks:
+                  m = re.search(r"iPhoneOS([\d.]+)\.sdk$", s)
+                  if m:
+                      v = m.group(1)
+                      if tuple(map(int, (v.split(".") + ["0"])[:2])) > tuple(map(int, (best.split(".") + ["0"])[:2])):
+                          best = v
+              cands.append((app, ver, best))
+          for a, v, s in cands:
+              print(f"# {os.path.basename(a)}  app={v}  sdk={s}", file=sys.stderr)
+          pick = None
+          if want_app:
+              for a, v, s in cands:
+                  if os.path.basename(a) == want_app or v == want_app.strip(".app"):
+                      pick = (a, v, s); break
+          if not pick and min_sdk:
+              tgt = tuple(map(int, (min_sdk.split(".") + ["0"])[:2]))
+              ok = [c for c in cands if tuple(map(int, (c[2].split(".") + ["0"])[:2])) >= tgt]
+              ok.sort(key=lambda c: tuple(map(int, (c[2].split(".") + ["0"])[:2])))
+              if ok: pick = ok[0]
+          if not pick:
+              cands.sort(key=lambda c: tuple(map(int, (c[1].split(".") + ["0"])[:3])), reverse=True)
+              pick = cands[0]
+          print(f"APP={pick[0]}")
+          print(f"SDK={pick[2]}")
+          PY
+          cat /tmp/xcode.pick
+          APP="$(grep '^APP=' /tmp/xcode.pick | cut -d= -f2-)"
+          SDK="$(grep '^SDK=' /tmp/xcode.pick | cut -d= -f2-)"
+          echo "app=$APP" >> $GITHUB_OUTPUT
+          echo "sdk=$SDK" >> $GITHUB_OUTPUT
+          sudo xcode-select -s "$APP"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install packages
+        if: inputs.install != ''
+        run: |
+          set -eux
+          brew install ${{ inputs.install }} || brew upgrade ${{ inputs.install }} || true
 
       - name: Detect project
         id: det
@@ -125,19 +162,22 @@ jobs:
           set -eux
           bash ../kit/scripts/detect-xcode-project.sh . | tee /tmp/detect.out
           cat /tmp/detect.out >> $GITHUB_OUTPUT
+          cat /tmp/detect.out
 
       - name: Restore cache
         if: inputs.cache_key != ''
         uses: actions/cache@v4
         with:
           path: ${{ inputs.cache_paths }}
-          key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile','src/**/*.sh') }}
+          key: ${{ inputs.cache_key }}-${{ hashFiles('src/**/Makefile', 'src/**/*.sh', 'src/**/Package.swift') }}
           restore-keys: |
             ${{ inputs.cache_key }}-
 
-      - name: Prebuild (native deps)
+      - name: Prebuild
         if: inputs.prebuild != ''
         working-directory: src
+        env:
+          KIT_DIR: ${{ github.workspace }}/kit
         run: |
           set -eux
           bash -c "${{ inputs.prebuild }}"
@@ -173,7 +213,7 @@ jobs:
           EXTRA=""
           [ "$STRIP" = "true" ] && EXTRA="$EXTRA --strip-plugins"
           [ "$SIGN" = "true" ] || EXTRA="$EXTRA --no-sign"
-          bash ../kit/scripts/assemble-ipa.sh build/Build/Products out/$SCH.ipa $EXTRA
+          bash ../kit/scripts/assemble-ipa.sh build/Build/Products "out/${SCH:-app}.ipa" $EXTRA
 
       - name: Upload
         if: always()
