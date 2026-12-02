@@ -72,13 +72,17 @@ on:
         description: '要缓存的路径，逗号分隔（如 deps/libs,deps/frameworks）'
         required: false
         default: ''
+      runner:
+        description: '运行器镜像（macos-26 / macos-15 / macos-14）。macos-26 排队时可换 macos-15'
+        required: false
+        default: 'macos-26'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 330
     steps:
       - name: Checkout build kit (脚本)
