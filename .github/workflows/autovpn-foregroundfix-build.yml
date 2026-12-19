@@ -1,0 +1,59 @@
+name: Build experimental AutoVPN foreground fix
+on:
+  push:
+    branches: ['autovpn-foregroundfix-build-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, sign, verify and package
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p output package/DEBIAN package/Library/MobileSubstrate/DynamicLibraries
+          DYLIB=package/Library/MobileSubstrate/DynamicLibraries/AutoVPNForegroundFix.dylib
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios14.0 -isysroot "$SDK" -dynamiclib -fobjc-arc -fblocks -O2 -framework Foundation -framework UIKit autovpn-foregroundfix/AutoVPNForegroundFix.m -o "$DYLIB"
+          codesign -f -s - "$DYLIB"
+          codesign --verify --verbose=4 "$DYLIB"
+          codesign -dv --verbose=4 "$DYLIB" 2>&1
+          xcrun lipo -info "$DYLIB"
+          xcrun otool -hv "$DYLIB"
+          xcrun nm -m "$DYLIB" > output/symbols.txt
+          python3 - "$DYLIB" <<'PY'
+          import struct,sys
+          with open(sys.argv[1], 'rb') as f: h=f.read(32)
+          magic,cpu,subtype,filetype=struct.unpack_from('<IIII',h)
+          print('Mach-O header:',hex(magic),'cpu:',hex(cpu),'subtype:',hex(subtype),'filetype:',hex(filetype))
+          assert magic == 0xfeedfacf and cpu == 0x0100000c and (subtype & 0x00ffffff) == 2 and filetype == 6, 'Not an arm64e 64-bit Mach-O dylib'
+          PY
+          rg=''; if ! grep -E 'AVFLoad|AVFStart|objc_msgSend' output/symbols.txt; then echo 'Expected symbols missing'; exit 1; fi
+          cat > package/DEBIAN/control <<'EOF'
+          Package: com.snail.autovpn.foregroundfix
+          Name: AutoVPN Foreground Switch Fix
+          Version: 1.0.8-3
+          Architecture: iphoneos-arm64e
+          Description: Supplementary SpringBoard app-switch event fix for AutoVPN 1.0.8.
+          Maintainer: Local build
+          Author: Local build
+          Section: Tweaks
+          Depends: com.snail.autovpn.roothide (= 1.0.8)
+          EOF
+          printf '%s\n' '{ Filter = { Bundles = ( "com.apple.springboard" ); }; }' > package/Library/MobileSubstrate/DynamicLibraries/AutoVPNForegroundFix.plist
+          chmod 755 "$DYLIB"
+          if ! command -v dpkg-deb >/dev/null; then brew install dpkg; fi
+          dpkg-deb --root-owner-group --build package output/AutoVPNForegroundFix_RootHide_1.0.8-3_arm64e.deb
+          dpkg-deb -I output/*.deb
+          dpkg-deb -c output/*.deb
+          shasum -a 256 output/*.deb | tee output/SHA256SUMS.txt
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoVPNForegroundFix-arm64e
+          path: output/
+          if-no-files-found: error
